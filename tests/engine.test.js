@@ -2,11 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { parseRegex } from "../src/engine/regexParser.js";
-import { buildNFA } from "../src/engine/nfa.js";
 import { buildDFA } from "../src/engine/dfa.js";
 import { simulateString } from "../src/engine/simulator.js";
 
-const toDFA = (regex) => buildDFA(buildNFA(parseRegex(regex)));
+const toDFA = (regex) => buildDFA(parseRegex(regex));
 const accepts = (regex, input) => simulateString(toDFA(regex), input).accepted;
 
 // All strings over {a,b} up to the given length
@@ -43,9 +42,17 @@ test("syntax errors are reported", () => {
   }
 });
 
-test("NFA states have ids, like DFA states", () => {
-  const nfa = buildNFA(parseRegex("(ab)*"));
-  assert.ok(nfa.states.every((state) => /^q\d+$/.test(state.id)));
+test("direct construction gives small DFAs", () => {
+  assert.equal(toDFA("(a|b)*abb").states.length, 4);
+  assert.equal(toDFA("a*").states.length, 1); // one accepting state looping on a
+});
+
+test("empty string and empty language", () => {
+  assert.equal(accepts("ε", ""), true);
+  assert.equal(accepts("ε", "a"), false);
+  assert.equal(accepts("∅", ""), false);
+  assert.equal(accepts("a∅", "a"), false);
+  assert.equal(accepts("(ε|a)(ε|a)*", "aaa"), true);
 });
 
 test("size limits stop expensive input", () => {

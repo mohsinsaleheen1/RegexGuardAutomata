@@ -1,96 +1,140 @@
-
 // src/engine/dfa.js
+//
+// Regular expression -> DFA in one step (the "followpos" method from the
+// compiler textbooks). It works directly on the expression, so no NFA and no
+// epsilon transitions are needed.
+//
+// Every literal in the expression is a numbered POSITION. For each part of
+// the expression we compute:
+//   nullable  - can this part match the empty string?
+//   firstpos  - positions that can come first
+//   lastpos   - positions that can come last
+// and for every position:
+//   followpos - positions that can come right after it
+// A DFA state is a set of positions. A special end marker is added after the
+// whole expression; a state that contains it is accepting.
 import { contains, formatSet, partition } from "./charSet.js";
 
-// Group transitions by source state once, so large automata stay fast
-const indexes = new WeakMap();
-
-function outgoing(nfa, state) {
-  let index = indexes.get(nfa);
-
-  if (!index) {
-    index = new Map();
-
-    for (const transition of nfa.transitions) {
-      if (!index.has(transition.from)) index.set(transition.from, []);
-      index.get(transition.from).push(transition);
-    }
-
-    indexes.set(nfa, index);
-  }
-
-  return index.get(state) || [];
-}
-
-// Step 1: Find epsilon closure
-export function epsilonClosure(states, nfa) {
-  const closure = new Set(states);
-  const stack = [...states];
-
-  while (stack.length > 0) {
-    for (const { symbol, to } of outgoing(nfa, stack.pop())) {
-      if (symbol === "ε" && !closure.has(to)) {
-        closure.add(to);
-        stack.push(to);
-      }
-    }
-  }
-
-  return [...closure].sort(byNumber);
-}
-
-// Step 2: Move operation
-export function move(states, codePoint, nfa) {
-  const result = new Set();
-
-  for (const state of states) {
-    for (const { ranges, to } of outgoing(nfa, state)) {
-      if (ranges && contains(ranges, codePoint)) {
-        result.add(to);
-      }
-    }
-  }
-
-  return [...result].sort(byNumber);
-}
-
-// q2 comes before q10
-function byNumber(a, b) {
-  return Number(a.slice(1)) - Number(b.slice(1));
-}
-
-// Step 3: Generate a unique key for a subset
-function getStateKey(states) {
-  return [...states].sort().join(",");
-}
-
-// Subset construction can grow exponentially, so stop before the UI freezes
+// The number of DFA states can grow very fast, so stop before the UI freezes
 export const MAX_DFA_STATES = 500;
 
-// Step 4: NFA to DFA conversion
-export function buildDFA(nfa) {
-  if (
-    !nfa ||
-    !Array.isArray(nfa.states) ||
-    !Array.isArray(nfa.transitions)
-  ) {
-    throw new Error("Invalid NFA supplied.");
+const union = (a, b) => new Set([...a, ...b]);
+
+// Step 1: Read the postfix tokens and compute nullable / firstpos / lastpos.
+// followpos is filled in while the parts are combined.
+function analyse(postfix) {
+  const positions = []; // positions[i] = character ranges read at position i
+  const followpos = [];
+  const stack = [];
+
+  const addFollow = (from, to) => {
+    for (const position of from) {
+      for (const next of to) followpos[position].add(next);
+    }
+  };
+
+  const leaf = (ranges) => {
+    const position = positions.length;
+
+    positions.push(ranges);
+    followpos.push(new Set());
+
+    return {
+      nullable: false,
+      first: new Set([position]),
+      last: new Set([position]),
+    };
+  };
+
+  for (const token of postfix) {
+    if (typeof token === "object") {
+      if (token.ranges === null) {
+        // ε
+        stack.push({ nullable: true, first: new Set(), last: new Set() });
+      } else if (token.ranges.length === 0) {
+        // ∅
+        stack.push({ nullable: false, first: new Set(), last: new Set() });
+      } else {
+        stack.push(leaf(token.ranges));
+      }
+
+      continue;
+    }
+
+    if (token === "*" || token === "+" || token === "?") {
+      const part = stack.pop();
+
+      if (!part) throw new Error("Invalid expression: missing operand.");
+
+      // x* and x+ can repeat: whatever ends x can be followed by what starts x
+      if (token !== "?") addFollow(part.last, part.first);
+
+      stack.push({
+        nullable: token === "+" ? part.nullable : true,
+        first: part.first,
+        last: part.last,
+      });
+
+      continue;
+    }
+
+    const right = stack.pop();
+    const left = stack.pop();
+
+    if (!left || !right) throw new Error("Invalid expression: missing operand.");
+
+    if (token === "|") {
+      stack.push({
+        nullable: left.nullable || right.nullable,
+        first: union(left.first, right.first),
+        last: union(left.last, right.last),
+      });
+    } else if (token === ".") {
+      // What ends the left part can be followed by what starts the right part
+      addFollow(left.last, right.first);
+
+      stack.push({
+        nullable: left.nullable && right.nullable,
+        first: left.nullable ? union(left.first, right.first) : left.first,
+        last: right.nullable ? union(left.last, right.last) : right.last,
+      });
+    } else {
+      throw new Error(`Unknown operator ${token}.`);
+    }
   }
 
-  if (
-    !nfa.startState ||
-    !(nfa.acceptStates || nfa.acceptState) ||
-    !Array.isArray(nfa.alphabet)
-  ) {
-    throw new Error("NFA is missing required information.");
+  if (stack.length !== 1) throw new Error("Invalid expression structure.");
+
+  // Step 2: put the end marker after the whole expression
+  const root = stack[0];
+  const end = positions.length;
+
+  positions.push(null);
+  followpos.push(new Set());
+  addFollow(root.last, [end]);
+
+  const first = root.nullable ? union(root.first, [end]) : root.first;
+
+  return { positions, followpos, first, end };
+}
+
+// Positions are kept sorted so equal sets always give the same key
+const sortedList = (set) => [...set].sort((a, b) => a - b);
+
+// Step 3: Build the DFA
+export function buildDFA(postfix) {
+  if (!Array.isArray(postfix) || postfix.length === 0) {
+    throw new Error("Invalid expression supplied.");
   }
+
+  const { positions, followpos, first, end } = analyse(postfix);
 
   // One DFA symbol for each group of characters that behaves the same way
-  const sets = new Map(
-    nfa.transitions
-      .filter((t) => t.ranges)
-      .map((t) => [t.symbol, t.ranges])
-  );
+  const sets = new Map();
+
+  for (const ranges of positions) {
+    if (ranges) sets.set(formatSet(ranges), ranges);
+  }
 
   const groups = partition([...sets.values()]).sort((a, b) => a[0][0] - b[0][0]);
   const classes = Object.fromEntries(
@@ -100,99 +144,58 @@ export function buildDFA(nfa) {
     (a, b) => classes[a][0][0] - classes[b][0][0]
   );
 
-  // Initial DFA state
-  const startClosure = epsilonClosure(
-    [nfa.startState],
-    nfa
-  );
-
-  const startKey = getStateKey(startClosure);
-
-  const dfaStates = new Map();
-
-  dfaStates.set(startKey, {
-    id: "D0",
-    nfaStates: startClosure,
-  });
-
-  const queue = [startClosure];
+  const startSet = sortedList(first);
+  const dfaStates = new Map([[startSet.join(","), { id: "D0", positions: startSet }]]);
+  const queue = [startSet];
   const transitions = [];
 
-  let stateCounter = 1;
-
-  // Process all discovered DFA states
   while (queue.length > 0) {
-    const currentStates = queue.shift();
-
-    const currentKey = getStateKey(currentStates);
-    const currentDFAState = dfaStates.get(currentKey);
+    const current = queue.shift();
+    const currentState = dfaStates.get(current.join(","));
 
     for (const symbol of alphabet) {
-      // Find NFA states reachable using symbol
-      const reachableStates = move(
-        currentStates,
-        classes[symbol][0][0],
-        nfa
-      );
+      const sample = classes[symbol][0][0];
 
-      // Find epsilon closure of reachable states
-      const nextStates = epsilonClosure(
-        reachableStates,
-        nfa
-      );
+      // The positions that read this character, then everything that can follow
+      const next = new Set();
 
-      const nextKey = getStateKey(nextStates);
+      for (const position of current) {
+        if (positions[position] && contains(positions[position], sample)) {
+          for (const after of followpos[position]) next.add(after);
+        }
+      }
 
-      // Create new DFA state if not already present
-      if (!dfaStates.has(nextKey)) {
+      const nextSet = sortedList(next);
+      const key = nextSet.join(",");
+
+      if (!dfaStates.has(key)) {
         if (dfaStates.size >= MAX_DFA_STATES) {
           throw new Error(
             `This regex needs more than ${MAX_DFA_STATES} DFA states. Try a simpler expression.`
           );
         }
 
-        const newState = {
-          id: `D${stateCounter++}`,
-          nfaStates: nextStates,
-        };
-
-        dfaStates.set(nextKey, newState);
-        queue.push(nextStates);
+        dfaStates.set(key, { id: `D${dfaStates.size}`, positions: nextSet });
+        queue.push(nextSet);
       }
 
-      const destination = dfaStates.get(nextKey);
-
       transitions.push({
-        from: currentDFAState.id,
+        from: currentState.id,
         symbol,
-        to: destination.id,
+        to: dfaStates.get(key).id,
       });
     }
   }
 
-  const states = [...dfaStates.values()].map(
-    (state) => ({
-      id: state.id,
-      nfaStates: state.nfaStates,
-    })
-  );
-
-  // A DFA state is accepting if its subset
-  // contains the NFA accepting state.
-  const accepting = nfa.acceptStates || [nfa.acceptState];
-
-  const acceptStates = states
-    .filter((state) =>
-      state.nfaStates.some((id) => accepting.includes(id))
-    )
-    .map((state) => state.id);
+  const states = [...dfaStates.values()];
 
   return {
-    states,
+    states: states.map(({ id, positions: set }) => ({ id, positions: set })),
     alphabet,
     classes,
     startState: "D0",
-    acceptStates,
+    // A state is accepting if it contains the end marker
+    acceptStates: states.filter((s) => s.positions.includes(end)).map((s) => s.id),
     transitions,
   };
 }

@@ -11,7 +11,6 @@ function TransitionTable({ automaton, title = "Transition Table" }) {
   );
 
   function getNextState(stateId, symbol) {
-    // An NFA can have several targets for the same symbol
     const targets = transitions
       .filter(
         (item) =>

@@ -67,7 +67,7 @@ function AutomataVisualizer() {
         </div>
 
         <p className="mt-3 text-xs text-slate-500">
-          Supported: | * + ? ( ) {"{n,m}"} [a-z] [^0-9] . \\d \\w \\s ε ∅. Spaces are ignored; use a backslash before a special character.
+          Supported: | * + ? ( ) {"{n,m}"} [a-z] [^0-9] . \d \w \s ε ∅. Spaces are ignored; use a backslash before a special character.
         </p>
 
         {error && (

@@ -2,11 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { parseRegex } from "../src/engine/regexParser.js";
-import { buildNFA } from "../src/engine/nfa.js";
 import { buildDFA } from "../src/engine/dfa.js";
 import { simulateString } from "../src/engine/simulator.js";
 
-const toDFA = (regex, options) => buildDFA(buildNFA(parseRegex(regex, options)));
+const toDFA = (regex, options) => buildDFA(parseRegex(regex, options));
 
 // Fixed seed, so a failure can be repeated
 let seed = 11;
